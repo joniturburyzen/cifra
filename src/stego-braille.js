@@ -20,55 +20,46 @@ function isBraille(c) {
   return cp >= BRAILLE_BASE && cp <= BRAILLE_BASE + 255;
 }
 
-export function encodeToBrailleSVG(payload, { cols = 48 } = {}) {
+export function encodeToBrailleSVG(payload, { cols = 40 } = {}) {
   const rows = Math.ceil(payload.length / cols);
   const svgW = cols * CELL_W + PAD * 2;
-  const svgH = rows * CELL_H + PAD * 2;
+  const svgH = rows * CELL_H + PAD * 2 + 10;
 
-  let textLines = '';
-  for (let row = 0; row < rows; row++) {
-    const y = PAD + row * CELL_H + CELL_H - 4;
-    // Slight opacity variation per row for artistic look
-    const opacity = (0.72 + ((row * 7 + 13) % 29) / 100).toFixed(2);
-    // Slight hue shift: alternate between near-white and slight blue tint
-    const hue = row % 2 === 0 ? '#d8d8f0' : '#c8c8e8';
+  let items = '';
+  for (let i = 0; i < payload.length; i++) {
+    const b = payload[i];
+    const row = Math.floor(i / cols);
+    const col = i % cols;
 
-    let chars = '';
-    for (let col = 0; col < cols; col++) {
-      const idx = row * cols + col;
-      if (idx >= payload.length) break;
-      // Deterministic per-char x jitter: no random, reproducible
-      const jitter = ((idx * 7919) % 3) - 1;
-      const x = PAD + col * CELL_W + jitter;
-      chars += `<tspan x="${x}" dy="0">${byteToChar(payload[idx])}</tspan>`;
-    }
+    // Wave: y offset based on sine of position (deterministic)
+    const wave = Math.round(Math.sin(i * 0.37) * 3);
+    // Font size 10–17 based on high nibble
+    const fs = 10 + Math.round((b >> 4) / 15 * 7);
+    // Color: hue based on low nibble, brightness based on row
+    const hue = Math.round((b & 0x0F) / 15 * 60) + 200; // 200–260 (blues/purples)
+    const light = 55 + Math.round(((row * 13 + col * 7) % 30));
+    // Opacity based on byte value
+    const opacity = (0.55 + (b % 45) / 100).toFixed(2);
+    // X jitter deterministic
+    const jitter = ((i * 7919) % 5) - 2;
 
-    if (chars) {
-      textLines += `<text y="${y}" fill="${hue}" opacity="${opacity}" font-family="monospace" font-size="13">${chars}</text>\n`;
-    }
+    const x = PAD + col * CELL_W + jitter;
+    const y = PAD + row * CELL_H + CELL_H - 4 + wave;
+
+    items += `<text x="${x}" y="${y}" font-family="monospace" font-size="${fs}" fill="hsl(${hue},60%,${light}%)" opacity="${opacity}">${byteToChar(b)}</text>\n`;
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}" data-cifra="c2">
-<rect width="${svgW}" height="${svgH}" fill="#0a0a0a"/>
-${textLines}</svg>`;
+<rect width="${svgW}" height="${svgH}" fill="#07070f"/>
+<rect width="${svgW}" height="${svgH}" fill="url(#g)" opacity="0.3"/>
+<defs><radialGradient id="g" cx="50%" cy="50%" r="60%"><stop offset="0%" stop-color="#2a1a4a"/><stop offset="100%" stop-color="#07070f"/></radialGradient></defs>
+${items}</svg>`;
 }
 
 export function decodeFromBrailleSVG(svgString) {
-  // Parse SVG and extract braille chars from <text> nodes
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(svgString, 'image/svg+xml');
-
-  const parserError = doc.querySelector('parsererror');
-  if (parserError) throw new Error('INVALID_SVG');
-
-  const textNodes = doc.querySelectorAll('text, tspan');
-  let allChars = '';
-  for (const node of textNodes) {
-    allChars += node.textContent;
-  }
-
-  const brailleChars = Array.from(allChars).filter(isBraille);
+  // Extract braille chars directly from raw SVG string — no DOMParser needed.
+  // Braille chars U+2800–U+28FF only appear as payload, never in SVG markup.
+  const brailleChars = Array.from(svgString).filter(isBraille);
   if (brailleChars.length === 0) throw new Error('NO_BRAILLE');
-
   return new Uint8Array(brailleChars.map(charToByte));
 }
