@@ -36,6 +36,7 @@ const clearKeyBtn = document.getElementById('clear-key-btn');
 const msgInput = document.getElementById('msg-input');
 const modeButtons = document.querySelectorAll('.mode-btn');
 const carrierRow = document.getElementById('carrier-row');
+const carrierHint = document.getElementById('carrier-hint');
 const carrierInput = document.getElementById('carrier-input');
 const carrierName = document.getElementById('carrier-name');
 const cifrarBtn = document.getElementById('cifrar-btn');
@@ -171,7 +172,8 @@ modeButtons.forEach(btn => {
     modeButtons.forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     currentMode = btn.dataset.mode;
-    carrierRow.classList.toggle('hidden', currentMode !== 'C1');
+    carrierRow.classList.toggle('hidden', currentMode === 'B');
+    carrierHint.classList.toggle('hidden', currentMode !== 'C2');
     outputArea.classList.add('hidden');
     clearError(cifrarError);
   });
@@ -216,7 +218,8 @@ cifrarBtn.addEventListener('click', async () => {
       outputC2.classList.add('hidden');
 
     } else if (currentMode === 'C2') {
-      const svg = encodeToBrailleSVG(blob);
+      if (!carrierFile) return showError(cifrarError, 'Carga una imagen base primero');
+      const svg = await encodeToBrailleSVG(blob, carrierFile);
       c2SVG = svg;
       outputC2.classList.remove('hidden');
       outputB.classList.add('hidden');
