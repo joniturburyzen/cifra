@@ -1,147 +1,248 @@
 // Braille SVG steganography
-// VISUAL layer: SVG circles (real dot art, independent of system fonts)
-// DATA layer:   Unicode braille chars in a hidden <g opacity="0"> element
-//               — invisible but extractable by the app
-// PAYLOAD:      hidden in LSBs of each braille char value
-//
-// Braille U+2800–U+28FF: 8-dot mask. Dot positions (2×4 grid):
-//   col 0: dots 1,2,3,7  (bits 0,1,2,6)
-//   col 1: dots 4,5,6,8  (bits 3,4,5,7)
-// LSB = bit 0 = dot 1 (top-left).
+// Pipeline exacto de CARA EN CRISTAL:
+//   imagen → escala de grises → enhance (unsharp) → Atkinson dithering → chars braille
+// + capa stego: LSB de cada char value codifica 1 bit del payload
+// + hidden layer: chars Unicode en <text opacity="0"> para decode sin la imagen original
 
-const BRAILLE_BASE = 0x2800;
+// ─── Grid utilities (inline de cara-en-cristal/src/core/grid.js) ──────────────
+function makeGrid(w, h) { return { w, h, data: new Float32Array(w * h) }; }
 
-// Dot positions within a cell (col×row in a 2×4 grid), indexed by bit 0–7
-const DOT_POS = [
-  [0, 0], [0, 1], [0, 2],  // bits 0,1,2 → col 0, rows 0,1,2
-  [1, 0], [1, 1], [1, 2],  // bits 3,4,5 → col 1, rows 0,1,2
-  [0, 3],                   // bit 6     → col 0, row 3
-  [1, 3],                   // bit 7     → col 1, row 3
-];
-
-const CELL_W = 18;   // px per cell
-const CELL_H = 26;   // px per cell
-const DOT_R  = 3.2;  // dot radius
-const PAD    = 14;
-
-// --- Braille char pools by dot count and LSB ---
-const pools = (() => {
-  const p = {};
-  for (let v = 0; v <= 255; v++) {
-    let dots = 0, x = v;
-    while (x) { dots += x & 1; x >>= 1; }
-    const lsb = v & 1;
-    if (!p[dots]) p[dots] = [[], []];
-    p[dots][lsb].push(v);
+function boxWeights(n, m) {
+  const scale = n / m, out = [];
+  for (let i = 0; i < m; i++) {
+    const a = i * scale, b = (i + 1) * scale, taps = [];
+    for (let j = Math.floor(a); j < Math.min(n, Math.ceil(b)); j++) {
+      const ov = Math.min(b, j + 1) - Math.max(a, j);
+      if (ov > 0) taps.push([j, ov / scale]);
+    }
+    out.push(taps);
   }
-  return p;
-})();
+  return out;
+}
 
-function pickChar(dotCount, lsb) {
-  for (let delta = 0; delta <= 4; delta++) {
-    for (const d of [dotCount + delta, dotCount - delta]) {
-      if (d < 0 || d > 8) continue;
-      const pool = pools[d]?.[lsb];
-      if (pool?.length) return pool[0];
+function separable(g, w, h, wfn) {
+  const wx = wfn(g.w, w), wy = wfn(g.h, h);
+  const tmp = new Float32Array(w * g.h);
+  for (let y = 0; y < g.h; y++) {
+    const row = y * g.w;
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (const [j, k] of wx[x]) s += g.data[row + j] * k;
+      tmp[y * w + x] = s;
     }
   }
-  return lsb;
+  const out = makeGrid(w, h);
+  for (let y = 0; y < h; y++)
+    for (const [j, k] of wy[y]) {
+      const sr = j * w, dr = y * w;
+      for (let x = 0; x < w; x++) out.data[dr + x] += tmp[sr + x] * k;
+    }
+  return out;
 }
 
-function isBraille(c) {
-  const cp = c.charCodeAt(0);
-  return cp >= BRAILLE_BASE && cp <= BRAILLE_BASE + 255;
+function resizeBox(g, w, h) { return separable(g, w, h, boxWeights); }
+
+function gaussianBlur(g, sigma) {
+  if (sigma <= 0) return { w: g.w, h: g.h, data: g.data.slice() };
+  const r = Math.max(1, Math.ceil(3 * sigma));
+  const k = new Float32Array(2 * r + 1);
+  let s = 0;
+  for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma)); s += k[i + r]; }
+  for (let i = 0; i < k.length; i++) k[i] /= s;
+  const { w, h } = g;
+  const tmp = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let v = 0;
+      for (let i = -r; i <= r; i++) v += g.data[row + Math.max(0, Math.min(w - 1, x + i))] * k[i + r];
+      tmp[row + x] = v;
+    }
+  }
+  const out = makeGrid(w, h);
+  for (let y = 0; y < h; y++)
+    for (let i = -r; i <= r; i++) {
+      const kv = k[i + r], sr = Math.max(0, Math.min(h - 1, y + i)) * w, dr = y * w;
+      for (let x = 0; x < w; x++) out.data[dr + x] += tmp[sr + x] * kv;
+    }
+  return out;
 }
 
-function getCarrierDotCounts(carrierFile, cols, rows) {
+// ─── Tone (inline de cara-en-cristal/src/core/tone.js) ────────────────────────
+function toGray(rgba, w, h) {
+  const g = makeGrid(w, h);
+  for (let i = 0, j = 0; i < g.data.length; i++, j += 4)
+    g.data[i] = (0.299 * rgba[j] + 0.587 * rgba[j + 1] + 0.114 * rgba[j + 2]) / 255;
+  return g;
+}
+
+function enhance(g, amount, sigma) {
+  const b = gaussianBlur(g, sigma);
+  const out = makeGrid(g.w, g.h);
+  for (let i = 0; i < g.data.length; i++) {
+    const v = g.data[i] + amount * (g.data[i] - b.data[i]);
+    out.data[i] = v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+  return out;
+}
+
+// ─── Atkinson dither (inline de cara-en-cristal/src/core/dither.js) ───────────
+const ATK = [[0, 1], [0, 2], [1, -1], [1, 0], [1, 1], [2, 0]];
+function atkinson(t) {
+  const { w, h } = t, d = t.data.slice(), out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, v = d[i], o = v >= 0.5 ? 1 : 0;
+      out[i] = o;
+      const e = (v - o) / 8;
+      for (const [dy, dx] of ATK) {
+        const yy = y + dy, xx = x + dx;
+        if (yy < h && xx >= 0 && xx < w) d[yy * w + xx] += e;
+      }
+    }
+  return out;
+}
+
+// ─── Braille layout (inline de cara-en-cristal/src/core/braille.js) ───────────
+// (fila, columna) → bit del carácter braille Unicode
+const BMAP = [[0,0,0x01],[1,0,0x02],[2,0,0x04],[0,1,0x08],[1,1,0x10],[2,1,0x20],[3,0,0x40],[3,1,0x80]];
+const BRAILLE_BASE = 0x2800;
+
+// dotsPath compacto (inline de cara-en-cristal/src/core/svg.js)
+function dotsPath(xs, ys) {
+  const n = xs.length;
+  if (!n) return '';
+  const order = Array.from({ length: n }, (_, i) => i);
+  order.sort((a, b) => (Math.round(ys[a] / 8) - Math.round(ys[b] / 8)) || (xs[a] - xs[b]));
+  let s = '', px = 0, py = 0;
+  for (let k = 0; k < n; k++) {
+    const i = order[k];
+    const x = Math.round(xs[i]), y = Math.round(ys[i]);
+    if (k === 0) s += `M${x} ${y}h0`;
+    else { const dy = y - py; s += `m${x - px} ${dy}h0`; }
+    px = x; py = y;
+  }
+  return s;
+}
+
+// ─── Stego encode ─────────────────────────────────────────────────────────────
+function getImagePixels(carrierFile) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(carrierFile);
     const img = new Image();
     img.onload = () => {
       const c = document.createElement('canvas');
-      c.width = cols; c.height = rows;
-      const ctx = c.getContext('2d');
-      ctx.drawImage(img, 0, 0, cols, rows);
+      c.width = img.width; c.height = img.height;
+      c.getContext('2d').drawImage(img, 0, 0);
       URL.revokeObjectURL(url);
-      const data = ctx.getImageData(0, 0, cols, rows).data;
-      const grid = new Uint8Array(cols * rows);
-      for (let i = 0; i < cols * rows; i++) {
-        const r = data[i*4], g = data[i*4+1], b = data[i*4+2];
-        const lum = (0.299*r + 0.587*g + 0.114*b) / 255;
-        grid[i] = Math.round(lum * 8);
-      }
-      resolve(grid);
+      const id = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+      resolve({ rgba: id.data, w: c.width, h: c.height });
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('IMAGE_LOAD')); };
     img.src = url;
   });
 }
 
-export async function encodeToBrailleSVG(payload, carrierFile, { cols = 36 } = {}) {
+export async function encodeToBrailleSVG(payload, carrierFile, { cols = 60 } = {}) {
   if (!carrierFile) throw new Error('CARRIER_REQUIRED');
 
-  const rows = Math.ceil((payload.length * 8) / cols);
-  const totalCells = cols * rows;
+  // 4 bytes length prefix + payload
+  const totalBytes = 4 + payload.length;
+  const totalBits = totalBytes * 8;
 
-  const dotCounts = await getCarrierDotCounts(carrierFile, cols, rows);
+  const { rgba, w, h } = await getImagePixels(carrierFile);
+  const gray = toGray(rgba, w, h);
+  const enh = enhance(gray, 2.0, 8);
 
-  // Build bit stream
-  const bits = [];
-  for (const byte of payload) for (let i = 7; i >= 0; i--) bits.push((byte >> i) & 1);
-  while (bits.length < totalCells) bits.push(0);
+  // Apply gamma (mismo que brailleBits con ink=false)
+  const tone = makeGrid(w, h);
+  for (let i = 0; i < tone.data.length; i++) tone.data[i] = Math.pow(enh.data[i], 1.4);
 
-  const svgW = cols * CELL_W + PAD * 2;
-  const svgH = rows * CELL_H + PAD * 2;
+  // Rows: máximo entre aspecto de la imagen y lo necesario para el payload
+  const pw = cols * 2;
+  const rowsAspect = Math.max(1, Math.round((h / w) * (pw / 4) * 0.92));
+  const rowsPayload = Math.ceil(totalBits / cols);
+  const rows = Math.max(rowsAspect, rowsPayload);
+  const ph = rows * 4;
 
-  let circles = '';
+  const bits = atkinson(resizeBox(tone, pw, ph));
+
+  // Construir bitstream: [4 bytes longitud BE] + payload
+  const lenbuf = new Uint8Array(4);
+  lenbuf[0] = (payload.length >> 24) & 0xff;
+  lenbuf[1] = (payload.length >> 16) & 0xff;
+  lenbuf[2] = (payload.length >> 8) & 0xff;
+  lenbuf[3] = payload.length & 0xff;
+  const full = new Uint8Array(totalBytes);
+  full.set(lenbuf); full.set(payload, 4);
+
+  const payBits = [];
+  for (const byte of full) for (let i = 7; i >= 0; i--) payBits.push((byte >> i) & 1);
+
+  // Convertir pixel grid → chars braille, modificando LSBs para el payload
+  const dot = 2.2, gap = 4.4, pad = 24, gy = gap * 1.05;
+  const xs = [], ys = [];
   let hiddenChars = '';
+  let bitIdx = 0;
 
-  for (let i = 0; i < totalCells; i++) {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    const charVal = pickChar(dotCounts[i], bits[i]);
-    const cellX = PAD + col * CELL_W;
-    const cellY = PAD + row * CELL_H;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      // Valor braille de la imagen
+      let v = 0;
+      for (const [dy, dx, bit] of BMAP)
+        if (bits[(r * 4 + dy) * pw + c * 2 + dx]) v |= bit;
 
-    // Render dots as circles
-    const colSpacing = CELL_W * 0.45;
-    const rowSpacing = CELL_H * 0.26;
-    const dotOffX = CELL_W * 0.22;
-    const dotOffY = CELL_H * 0.1;
+      // Encodeamos el bit del payload en el LSB del char
+      if (bitIdx < payBits.length) {
+        const need = payBits[bitIdx++];
+        if ((v & 1) !== need) v ^= 1; // flip dot 1 (posición [0,0])
+      }
 
-    // Color: subtle variation per cell
-    const hue = 210 + ((col * 5 + row * 11) % 50) - 25;
-    const light = 65 + ((i * 7) % 25);
-    const opacity = 0.75 + ((charVal % 25) / 100);
+      hiddenChars += String.fromCharCode(BRAILLE_BASE + v);
 
-    for (let bit = 0; bit < 8; bit++) {
-      if (!((charVal >> bit) & 1)) continue;
-      const [dc, dr] = DOT_POS[bit];
-      const cx = (cellX + dotOffX + dc * colSpacing).toFixed(1);
-      const cy = (cellY + dotOffY + dr * rowSpacing).toFixed(1);
-      circles += `<circle cx="${cx}" cy="${cy}" r="${DOT_R}" fill="hsl(${hue},50%,${light}%)" opacity="${opacity.toFixed(2)}"/>\n`;
+      // Expandir v modificado a puntos individuales para el SVG
+      for (const [dy, dx, bit] of BMAP) {
+        if (!(v & bit)) continue;
+        xs.push(pad + (c * 2 + dx) * gap);
+        ys.push(pad + (r * 4 + dy) * gy);
+      }
     }
-
-    // Hidden data layer: Unicode braille char (opacity 0, font-size 1)
-    hiddenChars += String.fromCharCode(BRAILLE_BASE + charVal);
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}" data-cifra="c2">
-<rect width="${svgW}" height="${svgH}" fill="#07070e"/>
-${circles}<g opacity="0" font-size="1"><text>${hiddenChars}</text></g>
+  const W = Math.round(pad * 2 + (pw - 1) * gap);
+  const H = Math.round(pad * 2 + (ph - 1) * gy);
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" data-cifra="c2">
+<defs><radialGradient id="bg" cx=".5" cy=".42" r=".75"><stop offset="0" stop-color="#18212e"/><stop offset="1" stop-color="#05070a"/></radialGradient></defs>
+<rect width="${W}" height="${H}" fill="url(#bg)"/>
+<path d="${dotsPath(xs, ys)}" stroke="#dff3ff" stroke-width="${(dot * 2).toFixed(1)}" stroke-linecap="round" fill="none"/>
+<g opacity="0" font-size="1"><text x="0" y="0">${hiddenChars}</text></g>
 </svg>`;
+}
+
+// ─── Stego decode ─────────────────────────────────────────────────────────────
+function isBraille(c) {
+  const cp = c.charCodeAt(0);
+  return cp >= BRAILLE_BASE && cp <= BRAILLE_BASE + 255;
 }
 
 export function decodeFromBrailleSVG(svgString) {
   const chars = Array.from(svgString).filter(isBraille);
-  if (chars.length === 0) throw new Error('NO_BRAILLE');
+  if (chars.length < 32) throw new Error('NO_BRAILLE');
 
   const bits = chars.map(c => (c.charCodeAt(0) - BRAILLE_BASE) & 1);
-  const byteCount = Math.floor(bits.length / 8);
-  const payload = new Uint8Array(byteCount);
-  for (let i = 0; i < byteCount; i++) {
+
+  // Primeros 32 bits = longitud del payload (uint32 BE)
+  let len = 0;
+  for (let i = 0; i < 32; i++) len = (len << 1) | bits[i];
+
+  if (len < 0 || len > 1_000_000) throw new Error('NO_BRAILLE');
+  if (bits.length < 32 + len * 8) throw new Error('NO_BRAILLE');
+
+  const payload = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
     let b = 0;
-    for (let j = 0; j < 8; j++) b = (b << 1) | bits[i * 8 + j];
+    for (let j = 0; j < 8; j++) b = (b << 1) | bits[32 + i * 8 + j];
     payload[i] = b;
   }
   return payload;
