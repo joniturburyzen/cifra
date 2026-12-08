@@ -15,10 +15,14 @@
   <div id="key-setup-overlay">
     <div class="setup-box">
       <h2>CIFRA</h2>
-      <p>Carga la foto con la clave para comenzar</p>
+      <p>Carga la foto con la clave o genera una nueva</p>
       <label class="file-btn" for="key-photo-input">
         Cargar foto clave
         <input type="file" id="key-photo-input" accept="image/*">
+      </label>
+      <label class="file-btn" for="gen-key-setup-input">
+        Generar clave nueva en foto
+        <input type="file" id="gen-key-setup-input" accept="image/*">
       </label>
       <p id="key-setup-error" class="error hidden"></p>
     </div>
@@ -45,8 +49,12 @@
       <div class="settings-content">
         <p>Clave: <span id="key-status">cargada</span></p>
         <label class="file-btn" for="change-key-input">
-          Cambiar clave
+          Cargar clave desde foto
           <input type="file" id="change-key-input" accept="image/*">
+        </label>
+        <label class="file-btn" for="gen-key-input">
+          Generar nueva clave en foto
+          <input type="file" id="gen-key-input" accept="image/*">
         </label>
         <button id="clear-key-btn" class="btn-danger">Borrar clave</button>
       </div>
