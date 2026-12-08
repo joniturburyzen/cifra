@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>CIFRA</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- KEY SETUP OVERLAY -->
+  <div id="key-setup-overlay">
+    <div class="setup-box">
+      <h2>CIFRA</h2>
+      <p>Carga la foto con la clave para comenzar</p>
+      <label class="file-btn" for="key-photo-input">
+        Cargar foto clave
+        <input type="file" id="key-photo-input" accept="image/*">
+      </label>
+      <p id="key-setup-error" class="error hidden"></p>
+    </div>
+  </div>
+
+  <!-- VIEWER OVERLAY -->
+  <div id="viewer-overlay">
+    <canvas id="viewer-canvas"></canvas>
+    <p class="hold-hint">Suelta para cerrar</p>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="app" class="hidden">
+
+    <!-- TAB BAR -->
+    <nav class="tab-bar">
+      <button class="tab active" data-tab="cifrar">CIFRAR</button>
+      <button class="tab" data-tab="descifrar">DESCIFRAR</button>
+      <button id="settings-btn" class="settings-btn">⚙</button>
+    </nav>
+
+    <!-- SETTINGS PANEL -->
+    <div id="settings-panel" class="hidden">
+      <div class="settings-content">
+        <p>Clave: <span id="key-status">cargada</span></p>
+        <label class="file-btn" for="change-key-input">
+          Cambiar clave
+          <input type="file" id="change-key-input" accept="image/*">
+        </label>
+        <button id="clear-key-btn" class="btn-danger">Borrar clave</button>
+      </div>
+    </div>
+
+    <!-- CIFRAR PANEL -->
+    <div id="cifrar-panel" class="panel">
+      <textarea id="msg-input" placeholder="Escribe el mensaje..."></textarea>
+
+      <div class="mode-selector">
+        <button class="mode-btn active" data-mode="B">B · Texto</button>
+        <button class="mode-btn" data-mode="C1">C1 · Imagen</button>
+        <button class="mode-btn" data-mode="C2">C2 · Braille</button>
+      </div>
+
+      <div id="carrier-row" class="hidden">
+        <label class="file-btn" for="carrier-input">
+          Cargar imagen base
+          <input type="file" id="carrier-input" accept="image/*">
+        </label>
+        <span id="carrier-name" class="file-name"></span>
+      </div>
+
+      <button id="cifrar-btn" class="btn-primary">CIFRAR</button>
+      <p id="cifrar-error" class="error hidden"></p>
+
+      <div id="output-area" class="hidden">
+        <div id="output-B" class="hidden">
+          <textarea id="output-text" readonly placeholder="Texto cifrado aparecerá aquí..."></textarea>
+          <button id="copy-btn" class="btn-secondary">Copiar</button>
+        </div>
+        <div id="output-C1" class="hidden">
+          <button id="download-c1" class="btn-secondary">Descargar imagen</button>
+        </div>
+        <div id="output-C2" class="hidden">
+          <button id="download-c2" class="btn-secondary">Descargar SVG</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- DESCIFRAR PANEL -->
+    <div id="descifrar-panel" class="panel hidden">
+      <textarea id="decrypt-input" placeholder="Pega texto cifrado aquí..."></textarea>
+
+      <div class="or-row">
+        <span>o</span>
+      </div>
+
+      <label class="file-btn" for="decrypt-file">
+        Subir archivo (imagen / SVG)
+        <input type="file" id="decrypt-file" accept="image/*,.svg,text/plain">
+      </label>
+      <span id="decrypt-file-name" class="file-name"></span>
+
+      <button id="descifrar-btn" class="btn-primary">DESCIFRAR</button>
+      <p id="descifrar-error" class="error hidden"></p>
+      <p id="hold-hint" class="hold-hint hidden">Mantén pulsado para leer</p>
+    </div>
+
+  </div>
+
+  <script src="vendor/argon2.min.js"></script>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
